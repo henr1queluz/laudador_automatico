@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Laudo automático de Holter</title>
+<meta name="claude:search" content="Ferramenta para anexar o PDF de um relatório de Holter, ver o PDF ao lado de um rascunho de laudo gerado pelas estatísticas e pelas tiras, e anexar o laudo ao PDF. Tudo roda no navegador.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#eef3f3;--card:#fff;--ink:#14272b;--soft:#52676b;--line:#c3d2d3;--acc:#0b6e75;--warn:#8a4b00;--err:#b00020}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1c1f;--card:#17282c;--ink:#e4efef;--soft:#9db4b7;--line:#31494e;--acc:#5cc3c9;--warn:#f0b35e;--err:#ff8a8a}}
+:root[data-theme="dark"]{--bg:#0f1c1f;--card:#17282c;--ink:#e4efef;--soft:#9db4b7;--line:#31494e;--acc:#5cc3c9;--warn:#f0b35e;--err:#ff8a8a}
+*,*:before,*:after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:16px}h1{font-size:1.4rem;margin:0 0 4px}p{margin:4px 0;color:var(--soft)}
+input,select,textarea,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;max-width:100%}
+button{cursor:pointer;color:var(--acc);font-weight:600}button:disabled{opacity:.5;cursor:default}
+#envio{background:var(--card);border:1px dashed var(--acc);border-radius:10px;padding:16px;margin:14px 0}
+.duas{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.painel{min-width:0}.visor{height:78vh;overflow:auto;border:1px solid var(--line);background:#6b7b7e;padding:6px}.visor canvas{display:block;width:100%;height:auto;margin:0 auto 8px;background:#fff}.visor p{color:#fff;margin:8px}
+textarea{width:100%;height:56vh;font:13px/1.45 ui-monospace,monospace}
+.abas{display:none;gap:8px;margin:10px 0}.abas button[aria-pressed=true]{background:var(--acc);color:var(--bg)}
+@media (max-width:800px){.duas{grid-template-columns:1fr}.painel{display:none}.painel.ativo{display:block}.abas{display:flex}  .visor{height:70vh}}
+#avisos{color:var(--warn);padding-left:20px}.err{color:var(--err)}.linha{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>Laudo automático de Holter</h1>
+<p>O PDF é lido no seu navegador e não é enviado a nenhum servidor.</p>
+<div id="envio"><label for="arq"><b>Anexe o PDF do exame</b></label><br>
+<input type="file" id="arq" accept="application/pdf"> <span id="msg" role="status"></span></div>
+<div id="tela" hidden>
+<ul id="avisos"></ul>
+<div class="abas"><button id="aPdf" aria-pressed="true">PDF</button><button id="aLaudo" aria-pressed="false">Laudo</button></div>
+<div class="duas">
+<section class="painel ativo" id="pPdf"><div class="visor" id="pdf" role="document" aria-label="PDF do exame"></div></section>
+<section class="painel" id="pLaudo"><textarea id="texto" aria-label="Rascunho do laudo"></textarea>
+<div class="linha"><select id="resp" aria-label="Responsável"></select><input id="crm" placeholder="CRM" readonly aria-label="CRM"><button id="novo" type="button">Novo</button><button id="rem" type="button">Remover</button></div>
+<div class="linha" id="cad" hidden><input id="nNome" placeholder="Nome do responsável"><input id="nCrm" placeholder="CRM"><button id="salvar" type="button">Salvar</button></div>
+<div class="linha"><button id="ger">Anexar laudo ao PDF</button><button id="baixar" disabled>Baixar PDF com laudo</button></div></section>
+</div></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const CONF=o=>`[CONFIRMAR: ${o}]`;
+let original=null,dados=null,paciente=null,saida=null;
+
+async function lerPdf(buffer){
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const doc=await pdfjsLib.getDocument({data:new Uint8Array(buffer.slice(0))}).promise;
+  let maiores={V:null,SV:null};const paginas=[],tiras=[],horas=[],c=i=>i.x+i.w/2,perto=(cols,i)=>cols.reduce((a,b)=>Math.abs(c(b)-c(i))<Math.abs(c(a)-c(i))?b:a);
+  for(let p=1;p<=doc.numPages;p++){
+    const {items}=await (await doc.getPage(p)).getTextContent();
+    const it=items.filter(i=>i.str.trim()).map(i=>({s:i.str.trim(),x:i.transform[4],y:i.transform[5],w:i.width}));
+    const linhas=[];
+    for(const i of [...it].sort((a,b)=>b.y-a.y)){let l=linhas.find(l=>Math.abs(l.y-i.y)<5);if(!l)linhas.push(l={y:i.y,itens:[]});l.itens.push(i)}
+    paginas.push(linhas.map(l=>l.itens.sort((a,b)=>a.x-b.x).map(i=>i.s).join(' ')).join('\n'));
+    // Resumo estatístico: campo "Maior" de cada seção de arritmias (coluna da esquerda)
+    const hV=it.find(i=>i.s==='Arritmias Ventriculares'),hS=it.find(i=>i.s==='Arritmias Supraventriculares'),hF=it.find(i=>/^(Frequência Cardíaca|Pausas)$/.test(i.s));
+    if(hV&&hS){
+      const col=hF?hF.x-5:Infinity,rot=/Isoladas|Pareadas|Pares|Taquicardias|Bigeminismo/;
+      const secao=(topo,fundo)=>{
+        const L=it.filter(i=>i.x<col&&i.y<topo-2&&i.y>fundo),mm=L.filter(i=>/^Maior/i.test(i.s));
+        const acima=m=>L.filter(i=>i.y>m.y+2&&rot.test(i.s)).sort((a,b)=>a.y-b.y)[0];
+        const alvo=mm.find(m=>/Taquicardias/.test(acima(m)?.s||''))||(mm.length===1?mm[0]:null);
+        return alvo?L.filter(i=>Math.abs(i.y-alvo.y)<3&&i.x>=alvo.x).sort((a,b)=>a.x-b.x).map(i=>i.s).join(' ').replace(/^Maior\s*:?\s*/i,'').trim()||null:null;
+      };
+      maiores={V:secao(hV.y,hS.y),SV:secao(hS.y,-Infinity)};
+    }
+    // Relatório tabular: totais por hora (colunas Tot V e Tot SV)
+    const hd=["QRS's",'V iso','V par','Taq V','Tot V','SV iso','SV par','Taq SV','Tot SV','Pausas'].map(k=>it.find(i=>i.s===k));
+    if(hd.every(Boolean))for(const y of new Set(it.filter(i=>/^\d\d:\d\d$/.test(i.s)&&i.x<hd[0].x-100).map(i=>i.y))){
+      const r=it.filter(i=>Math.abs(i.y-y)<2),v={};
+      for(const i of r.filter(i=>i.x>=hd[0].x-15))v[perto(hd,i).s]=Number(i.s.replace(/\./g,''));
+      horas.push({hora:r.find(i=>/^\d\d:\d\d$/.test(i.s)).s,qrs:v["QRS's"]||0,totV:v['Tot V']||0,totSV:v['Tot SV']||0});
+    }
+    // Tabela das tiras: horário, sintomas e diagnóstico de cada linha
+    const cab=['Horário','Atividade','Sintomas','Diagnóstico'].map(n=>it.find(i=>i.s===n));
+    const tit=it.find(i=>/^\d+\)\s*\d+\s*bpm/.test(i.s));
+    if(cab.every(Boolean)&&tit){
+      const corpo=it.filter(i=>i.y<cab[0].y-3&&i.y>tit.y+3);
+      for(const h of corpo.filter(i=>/^\d\d:\d\d:\d\d$/.test(i.s))){
+        const cel={};
+        for(const i of corpo.filter(j=>Math.abs(j.y-h.y)<3&&j!==h&&!/^\d+$/.test(j.s)).sort((a,b)=>a.x-b.x))(cel[perto(cab,i).s]??=[]).push(i.s);
+        tiras.push({hora:h.s,sint:(cel['Sintomas']||[]).join(' '),diag:(cel['Diagnóstico']||[]).join(' ')});
+      }
+    }
+  }
+  const laudoIdx=paginas.findLastIndex(p=>/^\s*Laudo\b/.test(p)&&/Responsável/.test(p));
+  return {paginas,tiras,horas,maiores,laudoIdx};
+}
+
+const FIXO_OBS=['Obs: Critérios de frequência utilizados para as arritmias:','- Rara: 1 à 10/hora','- Infrequente: 11 à 29/hora','- Frequente: acima de 30/hora','- Muito frequente: acima de 10% dos QRS'];
+const lista=a=>a.length<2?a[0]:a.slice(0,-1).join(', ')+' e '+a.at(-1);
+
+function gerarRascunho({paginas,tiras,horas,maiores,laudoIdx}){
+  const avisos=[],t=paginas.filter((_,i)=>i!==laudoIdx).join('\n'),n=s=>Number(s.replace(/\./g,''));
+  const pega=(re,nome)=>{const m=t.match(re);if(!m)avisos.push('Não encontrado no PDF: '+nome);return m};
+  const num=re=>Number(t.match(re)?.[1]??0),nome=t.match(/Nome:\s*(.+?)\s+Documento:/)?.[1]??null;
+  const fmin=pega(/Mín\.:\s*(\d+)\s*bpm\s*às\s*([\d:]+)/,'FC mínima'),fmed=pega(/Média:\s*(\d+)\s*bpm/,'FC média'),fmax=pega(/Máx\.:\s*(\d+)\s*bpm\s*às\s*([\d:]+)/,'FC máxima');
+  const qrs=pega(/Total de QRS's:\s*([\d.]+)/,'total de QRS')?.[1],esv=pega(/Ectópicos supraventriculares:\s*([\d.]+)/i,'ectópicos supraventriculares')?.[1],ev=pega(/Ectópicos Ventriculares:\s*([\d.]+)/,'ectópicos ventriculares')?.[1];
+  const isoV=num(/([\d.]+)\s*Isoladas, das quais/),isoSV=num(/([\d.]+)\s*Isoladas\s*(?:\n|$)/m),paresV=num(/([\d.]+)\s*Episódios em Pares/),paresSV=num(/([\d.]+)\s*Pareadas/);
+  const [tqV,tqSV]=[...t.matchAll(/([\d.]+)\s*Taquicardias/g)].map(m=>n(m[1]));
+  const pausas=pega(/([\d.]+)\s*Pausas\s*\(/,'pausas')?.[1],limPausa=t.match(/Tempo mínimo das pausas\s*([\d,]+)\s*s/)?.[1];
+  const lim=t.match(/Depressão\s*([\d,]+)\s*mm/)?.[1];
+  const tot=t.match(/Totais:\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)/);
+  if(!tot)avisos.push('Tabela horária não conferida.');
+  else if(!fmin||!fmed||!fmax||+tot[1]!==+fmin[1]||+tot[2]!==+fmed[1]||+tot[3]!==+fmax[1]||(qrs&&n(tot[4])!==n(qrs)))avisos.push('DIVERGÊNCIA entre o resumo e a tabela horária.');
+  // Diagnósticos das tiras
+  const titulos=[...t.matchAll(/^\d+\)\s*\d+\s*bpm\s*-\s*(.+)$/gm)].map(m=>m[1]);
+  const porTira=titulos.map(s=>s.split(' - ')[0].split('|').map(d=>d.trim()).filter(d=>d&&!d.startsWith('(')));
+  if(!titulos.length)avisos.push('Nenhuma tira de ECG com diagnóstico encontrada.');
+  const marcador=d=>/^FC\s*m[ií]n|^FC\s*m[aá]x/i.test(d),evento=d=>/isolad|par(es|ead)|bigem|trigem|extrass|ect[óo]p|pausa|prematur/i.test(d);
+  const rit=d=>!marcador(d)&&!evento(d)&&!/^BAV(?!T)/i.test(d),norm=d=>/^BAV/i.test(d)?d.toUpperCase():d.toLowerCase();
+  const base=porTira.find(p=>p.some(rit))?.find(rit),nb=base?norm(base):null;
+  const outros=[...new Set(porTira.flat().filter(rit).map(norm))].filter(d=>d!==nb);
+  const bavs=[...new Set([...titulos.join('\n').matchAll(/BAVT|BAV\s*(?:1\s*GRAU|2\s*MB\s*I{1,2}(?![A-Z])|2:1)/gi)].map(m=>m[0].toUpperCase().replace(/\s+/g,' ')))];
+  if(bavs.includes('BAVT')&&!outros.includes('BAVT')&&nb!=='BAVT')outros.push('BAVT');
+  const diag=porTira.flat(),tem=f=>diag.some(f);
+  if(tem(d=>/^ventricular/i.test(d))&&ev==='0')avisos.push('DIVERGÊNCIA: tira com ectopia ventricular, mas o resumo informa 0.');
+  if(tem(d=>/^supraventricular/i.test(d))&&esv==='0')avisos.push('DIVERGÊNCIA: tira com ectopia supraventricular, mas o resumo informa 0.');
+  if(tem(d=>/pausa/i.test(d))&&pausas==='0')avisos.push('DIVERGÊNCIA: tira com pausa, mas o resumo informa 0.');
+  if(limPausa&&parseFloat(limPausa.replace(',','.'))>2)avisos.push(`O exame só detecta pausas a partir de ${limPausa} s, e o laudo cita pausas superiores a 2000 ms.`);
+  if(lim&&parseFloat(lim.replace(',','.'))>1.5)avisos.push(`Critério de depressão do ST em ${lim} mm (alto): confira a repolarização.`);
+  avisos.push('Itens 3 e 6 usam texto fixo (QRS e repolarização/QT normais): confirme no traçado.');
+  // Classificação pela maior contagem por hora (colunas Tot SV / Tot V)
+  const cls=(k,totalResumo)=>{
+    if(totalResumo==='0')return '';
+    if(!horas.length){avisos.push('Tabela por hora não encontrada: classifique a ectopia.');return null}
+    const mx=Math.max(...horas.map(h=>h[k])),pc=Math.max(...horas.map(h=>h.qrs?100*h[k]/h.qrs:0));
+    if(!mx){avisos.push('Resumo e tabela por hora divergem na ectopia.');return null}
+    return pc>10?'muito frequente':mx>=30?'frequente':mx>=11?'infrequente':'rara';
+  };
+  const sub=(r,iso,par,tq,tipo,maior)=>[iso&&`- ${r} Isoladas: ${iso}.`,par&&`- ${r} Pareadas: ${par}.`,tq&&`- ${tipo}: ${tq} episódio(s), sendo a maior com ${maior??'[CONFIRMAR: duração/batimentos]'}.`].filter(Boolean);
+  const cS=cls('totSV',esv),cV=cls('totV',ev),morf=/\[pl\]/i.test(t)?'polimórfica':/\[mn\]/i.test(t)?'monomórfica':null;
+  const sint=tiras.filter(x=>x.sint&&!/^PR\s*\d+\s*ms$/i.test(x.sint)).map(x=>`Relato de ${x.sint} às ${x.hora} h, correlacionado com ${x.diag||'[CONFIRMAR: achado no ECG]'}.`);
+  const texto=[
+    `1 - Ritmo de base ${nb?nb.replace(/^ritmo\s+/,''):'[CONFIRMAR: ritmo]'}${outros.length?` com episódios de ${lista(outros)} intermitente${outros.length>1?'s':''}`:''}.`,
+    `a) FC mínima de ${fmin?.[1]??'[CONFIRMAR]'} bpm, às ${fmin?.[2]??'[CONFIRMAR]'} h.`,`b) FC média de ${fmed?.[1]??'[CONFIRMAR]'} bpm.`,`c) FC máxima de ${fmax?.[1]??'[CONFIRMAR]'} bpm, às ${fmax?.[2]??'[CONFIRMAR]'} h.`,
+    `d) ${pausas==='0'?'Ausência de pausas superiores a 2000 ms.':pausas==null?'[CONFIRMAR: pausas]':`Presença de ${pausas} pausa(s) superior(es) a 2000 ms, sendo a maior de [CONFIRMAR: duração] ms às [CONFIRMAR: horário] h.`}`,
+    `2 - Condução AV: ${bavs.length?lista(bavs):'Intervalo PR normal'}.`,
+    '3 - Condução Intraventricular: Complexos QRS dentro dos limites da normalidade.',
+    cS===''?'4 - Ausência de atividade ectópica supraventricular.':`4 - Atividade ectópica supraventricular ${cS??'[CONFIRMAR: classificação]'}.`,
+    ...(cS===''?[]:sub('ESV',isoSV,paresSV,tqSV,'TSV',maiores.SV)),
+    cV===''?'5 - Ausência de atividade ectópica ventricular.':`5 - Atividade ectópica ventricular ${cV??'[CONFIRMAR: classificação]'} ${morf??'(CONFIRMAR MORFOLOGIA: monomórfica ou polimórfica?)'}.`.replace(/ \.$/,'.'),
+    ...(cV===''?[]:sub('EV',isoV,paresV,tqV,'TV',maiores.V)),
+    '6 - Repolarização ventricular e intervalo QT: Dentro dos limites da normalidade.',
+    sint.length?`7 - ${sint[0]}`:'7 - Não houve relato de sintomas durante o exame.',...sint.slice(1),
+    ...FIXO_OBS].join('\n').replace(/\n(?=[2-7] - |Obs:)/g,'\n\n');
+  return {texto,avisos,nome};
+}
+
+const limpa=s=>s.replace(/[^\n\x20-\x7E\u00A0-\u00FF]/g,'?');
+async function anexarLaudo(buffer,{texto,nome,responsavel,crm,laudoIdx}){
+  const {PDFDocument,StandardFonts,rgb}=PDFLib,pdf=await PDFDocument.load(buffer);
+  if(laudoIdx>=0)pdf.removePage(laudoIdx);
+  const {width,height}=pdf.getPage(0).getSize(),f=await pdf.embedFont(StandardFonts.Helvetica),b=await pdf.embedFont(StandardFonts.HelveticaBold);
+  const M=50,TAM=10,PASSO=13.5,RODAPE=150,cabe=s=>f.widthOfTextAtSize(s,TAM)<=width-2*M,linhas=[];
+  for(const par of limpa(texto).replace(/\r/g,'').split('\n')){let l='';
+    for(const w of par.split(' ')){const t=l?l+' '+w:w;if(cabe(t)||!l)l=t;else{linhas.push(l);l=w}}linhas.push(l)}
+  let pg=pdf.addPage([width,height]),y=height-M;pg.drawText('Laudo',{x:M,y:y-14,size:16,font:b});y-=45;
+  for(const l of linhas){if(y<M+RODAPE){pg=pdf.addPage([width,height]);y=height-M}pg.drawText(l,{x:M,y,size:TAM,font:f});y-=PASSO}
+  const campo=(r,v,x,topo,w)=>{pg.drawRectangle({x,y:topo-38,width:w,height:38,borderColor:rgb(0,0,0),borderWidth:.8});
+    pg.drawText(r,{x:x+5,y:topo-13,size:9,font:b});pg.drawText(limpa(v||''),{x:x+5,y:topo-28,size:9,font:f})};
+  const L=width-2*M;campo('Nome:',nome,M,M+118,L);campo('Data:',new Date().toLocaleDateString('pt-BR'),M,M+80,L);
+  campo('Responsável:',responsavel,M,M+42,L*.7);campo('CRM:',crm,M+L*.7,M+42,L*.3);
+  return pdf.save();
+}
+
+const PADRAO=[{nome:'DR. JEANGEORGE EFTMIE',crm:'98305'}];
+let extras=[];try{extras=JSON.parse(localStorage.getItem('responsaveis')||'[]').filter(r=>r&&typeof r.nome==='string'&&typeof r.crm==='string')}catch(e){}
+const todos=()=>[...PADRAO,...extras];
+function desenhaResp(sel){const l=todos();$('resp').replaceChildren(...l.map((r,i)=>new Option(r.nome,i)));$('resp').value=sel??0;$('crm').value=l[$('resp').value]?.crm||'';$('rem').disabled=Number($('resp').value)<PADRAO.length}
+const guarda=()=>{try{localStorage.setItem('responsaveis',JSON.stringify(extras))}catch(e){}};
+$('resp').onchange=()=>desenhaResp($('resp').value);
+$('novo').onclick=()=>{$('cad').hidden=!$('cad').hidden};
+$('salvar').onclick=()=>{const nome=$('nNome').value.trim(),crm=$('nCrm').value.trim();if(!nome||!crm)return;extras.push({nome,crm});guarda();$('nNome').value=$('nCrm').value='';$('cad').hidden=true;desenhaResp(todos().length-1)};
+$('rem').onclick=()=>{const i=Number($('resp').value)-PADRAO.length;if(i<0)return;extras.splice(i,1);guarda();desenhaResp(0)};
+desenhaResp(0);
+
+let tokenR=0;
+async function mostra(bytes){
+  const meu=++tokenR,box=$('pdf');
+  box.replaceChildren(Object.assign(document.createElement('p'),{textContent:'Carregando páginas...'}));
+  try{
+    const doc=await pdfjsLib.getDocument({data:new Uint8Array(bytes.slice(0))}).promise;
+    for(let p=1;p<=doc.numPages;p++){
+      if(meu!==tokenR)return;
+      const page=await doc.getPage(p),v0=page.getViewport({scale:1}),larg=Math.max(box.clientWidth-12,300);
+      const vp=page.getViewport({scale:Math.min(larg/v0.width,2)*(window.devicePixelRatio||1)}),c=document.createElement('canvas');
+      c.width=vp.width;c.height=vp.height;
+      await page.render({canvasContext:c.getContext('2d'),canvas:c,viewport:vp}).promise;
+      if(meu!==tokenR)return;
+      if(p===1)box.replaceChildren();
+      box.append(c);
+    }
+  }catch(e){if(meu===tokenR)box.replaceChildren(Object.assign(document.createElement('p'),{textContent:'Não foi possível exibir o PDF.'}))}
+}
+function aba(l){$('pPdf').classList.toggle('ativo',!l);$('pLaudo').classList.toggle('ativo',l);$('aPdf').setAttribute('aria-pressed',!l);$('aLaudo').setAttribute('aria-pressed',l)}
+$('aPdf').onclick=()=>aba(false);$('aLaudo').onclick=()=>aba(true);
+
+$('arq').onchange=async()=>{
+  const f=$('arq').files[0];if(!f)return;
+  $('msg').className='';$('msg').textContent='Lendo o exame...';$('tela').hidden=true;saida=null;$('baixar').disabled=true;
+  try{
+    original=await f.arrayBuffer();
+    if(new TextDecoder().decode(original.slice(0,5))!=='%PDF-')throw new Error('O arquivo não é um PDF.');
+    dados=await lerPdf(original);
+    const r=gerarRascunho(dados);paciente=r.nome;
+    const av=[...(dados.laudoIdx>=0?['Este PDF já tinha uma página de laudo. Ela foi ignorada na leitura e será substituída.']:[]),...r.avisos];
+    $('avisos').replaceChildren(...av.map(a=>Object.assign(document.createElement('li'),{textContent:a})));
+    $('texto').value=r.texto;mostra(original);aba(false);$('tela').hidden=false;$('msg').textContent='Pronto.';
+  }catch(e){$('msg').className='err';$('msg').textContent=e.message||'Não foi possível ler este PDF.'}
+};
+$('ger').onclick=async()=>{
+  try{
+    saida=await anexarLaudo(original,{texto:$('texto').value,nome:paciente,responsavel:todos()[$('resp').value]?.nome,crm:$('crm').value,laudoIdx:dados.laudoIdx});
+    mostra(saida);aba(false);$('baixar').disabled=false;$('msg').className='';$('msg').textContent='Laudo anexado.';
+  }catch(e){$('msg').className='err';$('msg').textContent='Não foi possível anexar o laudo.'}
+};
+$('baixar').onclick=async()=>{
+  try{
+    const d=typeof claude!=='undefined'?await claude.use('downloads'):null;
+    if(!d)throw {code:'indisponível neste modo de visualização'};
+    await d.save({filename:'exame-com-laudo.pdf',data:saida});
+    $('msg').className='';$('msg').textContent='PDF salvo.';
+  }catch(e){if(e.code!=='declined'){$('msg').className='err';$('msg').textContent='Não foi possível baixar: '+(e.code||e.message||'erro')+'. O PDF com laudo continua visível ao lado.'}}
+};
+</script>
+</body>
+</html>
